@@ -43,7 +43,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Cada teste roda numa transação desfeita no fim, então um teste não suja o outro no banco.
  */
 @DataJpaTest
-@Import({ServicoEvento.class, LimpadorTexto.class, CalculadoraHash.class, RelogioConfig.class, ColetaConfig.class,
+@Import({ServicoEvento.class, GravadorEvento.class, LimpadorTexto.class, CalculadoraHash.class, RelogioConfig.class, ColetaConfig.class,
         ColetorPagina.class, LeitorRobots.class, LimitadorRequisicoes.class, GravadorSnapshot.class,
         ValidadorDestino.class, ResolvedorDnsSistema.class, AtribuidorIdLink.class})
 class ServicoEventoTest {

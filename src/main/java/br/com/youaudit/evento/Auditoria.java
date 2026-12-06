@@ -12,14 +12,21 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.time.Instant;
 
 /**
  * Uma rodada de auditoria de uma versão da página. Cada página diferente gera uma nova auditoria (versão 1, 2, 3...),
  * e as antigas ficam guardadas para comparar o score entre versões.
+ *
+ * <p>Restrição única (produto, versão): o banco recusa duas auditorias com a mesma versão do mesmo produto. É a rede
+ * de segurança; quem evita a corrida no dia a dia é a trava do produto em {@code GravadorEvento}.
  */
 @Entity
+@Table(uniqueConstraints = @UniqueConstraint(name = "uk_auditoria_produto_versao",
+        columnNames = {"produto_id", "versao"}))
 public class Auditoria {
 
     @Id

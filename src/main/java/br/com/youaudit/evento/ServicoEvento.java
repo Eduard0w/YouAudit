@@ -3,26 +3,22 @@ package br.com.youaudit.evento;
 import br.com.youaudit.coleta.AtribuidorIdLink;
 import br.com.youaudit.coleta.ColetaFalhouException;
 import br.com.youaudit.coleta.ColetorPagina;
-import br.com.youaudit.coleta.ConteudoItem;
-import br.com.youaudit.coleta.ConteudoItemRepository;
 import br.com.youaudit.coleta.LimpadorTexto;
-import br.com.youaudit.coleta.Produto;
-import br.com.youaudit.coleta.ProdutoRepository;
 import br.com.youaudit.coleta.ResultadoColeta;
-import br.com.youaudit.coleta.StatusProduto;
-import br.com.youaudit.config.ColetaPropriedades;
-import org.springframework.context.ApplicationEventPublisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Clock;
-import java.time.Instant;
-import java.util.Objects;
-import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Passos 1 e 2 do pipeline (CONTRATOS.md §4): recebe o evento, obtém o texto da página, calcula o hash e decide
  * se abre uma nova auditoria.
+ *
+ * <p>Esta classe só PREPARA (id do link, hash da URL, download ou limpeza, hash do texto) e NÃO abre transação:
+ * o download pode levar ~11 s e não deve segurar conexão nem trava do banco. A gravação fica no
+ * {@link GravadorEvento}, numa transação curta, que trava o produto, calcula a versão e grava tudo junto.
  *
  * <p>Texto da página: se o evento traz URL, o {@link ColetorPagina} baixa a página e grava o snapshot, e o texto
  * do snapshot é o que vale (para o hash e, depois, para o trecho literal). Senão, usa {@code pagina_texto}.
@@ -34,168 +30,80 @@ import java.util.Optional;
  *
  * <p>Entrada LINK (formulário): o id é atribuído pelo {@link AtribuidorIdLink} ("link-NN") e o nome é o próprio id.
  *
- * <p>Auditoria EM_ANALISE criada → publica {@link AuditoriaCriada}; o {@link AgendadorAuditoria} roda o resto do
- * pipeline em segundo plano. Limite conhecido: com URL, o DOWNLOAD ainda acontece dentro da requisição (até ~11 s).
+ * <p>Auditoria EM_ANALISE criada → o {@link GravadorEvento} publica {@link AuditoriaCriada}; o
+ * {@link AgendadorAuditoria} roda o resto do pipeline em segundo plano, depois do commit.
+ * Limite conhecido: com URL, o DOWNLOAD ainda acontece dentro da requisição HTTP (até ~11 s), mas fora da transação.
  */
 @Service
 public class ServicoEvento {
+
+    private static final Logger log = LoggerFactory.getLogger(ServicoEvento.class);
 
     private final LimpadorTexto limpador;
     private final CalculadoraHash calculadoraHash;
     private final ColetorPagina coletor;
     private final AtribuidorIdLink atribuidorIdLink;
-    private final ColetaPropriedades propriedadesColeta;
-    private final ProdutoRepository produtos;
-    private final ConteudoItemRepository conteudos;
-    private final EventoProdutoRepository eventos;
-    private final AuditoriaRepository auditorias;
-    private final Clock relogio;
-    private final ApplicationEventPublisher publicador;
+    private final GravadorEvento gravador;
 
     public ServicoEvento(LimpadorTexto limpador, CalculadoraHash calculadoraHash, ColetorPagina coletor,
-                         AtribuidorIdLink atribuidorIdLink, ColetaPropriedades propriedadesColeta, ProdutoRepository produtos,
-                         ConteudoItemRepository conteudos, EventoProdutoRepository eventos,
-                         AuditoriaRepository auditorias, Clock relogio, ApplicationEventPublisher publicador) {
+                         AtribuidorIdLink atribuidorIdLink, GravadorEvento gravador) {
         this.limpador = limpador;
         this.calculadoraHash = calculadoraHash;
         this.coletor = coletor;
         this.atribuidorIdLink = atribuidorIdLink;
-        this.propriedadesColeta = propriedadesColeta;
-        this.produtos = produtos;
-        this.conteudos = conteudos;
-        this.eventos = eventos;
-        this.auditorias = auditorias;
-        this.relogio = relogio;
-        this.publicador = publicador;
+        this.gravador = gravador;
     }
 
-    /** Tudo numa transação só: ou grava produto, evento e auditoria juntos, ou não grava nada. */
-    @Transactional
+    /** Sem transação aqui: cada chamada ao {@link GravadorEvento} abre e fecha a sua (ver javadoc da classe). */
     public EventoResposta receber(EventoProdutoRequest pedido) {
         EntradaAuditoria entrada = pedido.entrada();
+        TipoEvento tipo = pedido.tipo();
         String urlHash = pedido.produto().temUrl() ? calculadoraHash.sha256(pedido.produto().url().strip()) : null;
         ProdutoDoEvento dados = pedido.produto();
         if (entrada == EntradaAuditoria.LINK) {
             String id = atribuidorIdLink.idPara(urlHash);
             dados = dados.comIdENome(id, id);
         }
-        Instant agora = Instant.now(relogio);
-        Optional<Auditoria> ultima = auditorias.findFirstByProdutoIdOrderByVersaoDesc(dados.id());
-        int versao = ultima.map(a -> a.getVersao() + 1).orElse(1);
+        ProdutoDoEvento produto = dados;
 
         String textoLimpo;
         String hash;
-        if (dados.temUrl()) {
+        if (produto.temUrl()) {
             ResultadoColeta coleta;
             try {
-                coleta = coletor.coletar(dados.id(), dados.url());
+                coleta = coletor.coletar(produto.id(), produto.url());
             } catch (ColetaFalhouException e) {
-                return registrarFalhaDeColeta(pedido.tipo(), entrada, dados, urlHash, versao, agora, e.getMessage());
+                return comUmaNovaTentativa(produto.id(),
+                        () -> gravador.registrarFalhaDeColeta(tipo, entrada, produto, urlHash, e.getMessage()));
             }
             textoLimpo = coleta.textoLimpo();
             hash = coleta.hash();
         } else {
-            textoLimpo = limpador.limpar(dados.paginaTexto());
+            textoLimpo = limpador.limpar(produto.paginaTexto());
             if (textoLimpo.isEmpty()) {
-                throw new PaginaVaziaException(dados.id());
+                throw new PaginaVaziaException(produto.id());
             }
             hash = calculadoraHash.sha256(textoLimpo);
         }
-
-        if (mesmaPaginaDaUltimaAuditoria(ultima, hash)) {
-            Produto produto = ultima.get().getProduto();
-            EventoProduto evento = eventos.save(
-                    new EventoProduto(produto, pedido.tipo(), hash, agora, ResultadoEvento.IGNORADO_MESMO_HASH));
-            return new EventoResposta(evento.getId(), produto.getId(), ResultadoEvento.IGNORADO_MESMO_HASH, null, null,
-                    null, entrada);
-        }
-
-        Produto produto = buscarOuCriar(dados);
-        aplicarDadosDoEvento(produto, dados, urlHash, versao);
-        produto.setPaginaTexto(textoLimpo);
-        produto.setPaginaHash(hash);
-        Auditoria auditoria = new Auditoria(produto, versao, hash, entrada, agora);
-
-        // A regra do mínimo vale só para a coleta por URL: as páginas fictícias de pagina_texto podem ser curtas.
-        if (dados.temUrl() && textoLimpo.length() < propriedadesColeta.minimoCaracteres()) {
-            auditoria.setStatus(StatusAuditoria.COLETA_INSUFICIENTE);
-            auditoria.setMotivoFalha("texto limpo com " + textoLimpo.length() + " caracteres; mínimo configurado: "
-                    + propriedadesColeta.minimoCaracteres());
-            auditoria.setConcluidaEm(agora);
-            produto.setStatus(StatusProduto.AGUARDANDO_DECISAO);
-        } else {
-            produto.setStatus(StatusProduto.EM_ANALISE);
-        }
-
-        produtos.save(produto);
-        substituirConteudo(produto, dados.conteudo());
-        auditorias.save(auditoria);
-        EventoProduto evento = eventos.save(
-                new EventoProduto(produto, pedido.tipo(), hash, agora, ResultadoEvento.PROCESSADO));
-        if (auditoria.getStatus() == StatusAuditoria.EM_ANALISE) {
-            // Passos 3 a 9 rodam em segundo plano, depois do commit (AgendadorAuditoria).
-            publicador.publishEvent(new AuditoriaCriada(auditoria.getId(), produto.getId(), produto.getOrigem()));
-        }
-        return new EventoResposta(evento.getId(), produto.getId(), ResultadoEvento.PROCESSADO, auditoria.getId(),
-                versao, auditoria.getStatus(), entrada);
-    }
-
-    private static boolean mesmaPaginaDaUltimaAuditoria(Optional<Auditoria> ultima, String hash) {
-        return ultima
-                .filter(a -> Objects.equals(a.getHashPagina(), hash))
-                .filter(a -> a.getStatus() != StatusAuditoria.FALHOU)
-                .filter(a -> a.getStatus() != StatusAuditoria.COLETA_INSUFICIENTE)
-                .isPresent();
+        String texto = textoLimpo;
+        return comUmaNovaTentativa(produto.id(),
+                () -> gravador.registrarPagina(tipo, entrada, produto, urlHash, texto, hash));
     }
 
     /**
-     * A página não pôde ser obtida: registra uma auditoria FALHOU (sem hash) com o motivo, para ficar na trilha
-     * e aparecer para uma pessoa. O texto e a entrega da versão anterior, se houver, são mantidos.
+     * Dois eventos do MESMO produto NOVO ao mesmo tempo: os dois tentam inserir o produto e o banco recusa o segundo
+     * (chave repetida). A transação dele foi desfeita inteira; uma nova tentativa, em transação nova, já acha o
+     * produto, espera a trava e grava a versão seguinte. Se falhar de novo, o erro sobe (não é engolido).
+     * Por que a exceção genérica: com Hibernate + H2 a chave repetida chega como DataIntegrityViolationException, e
+     * não como DuplicateKeyException (testado em 04/12). Custo: outro erro de banco (ex.: NULL em coluna obrigatória)
+     * é tentado uma vez a mais antes de subir.
      */
-    private EventoResposta registrarFalhaDeColeta(TipoEvento tipo, EntradaAuditoria entrada, ProdutoDoEvento dados,
-                                                  String urlHash, int versao, Instant agora, String motivo) {
-        Produto produto = buscarOuCriar(dados);
-        aplicarDadosDoEvento(produto, dados, urlHash, versao);
-        produto.setStatus(StatusProduto.AGUARDANDO_DECISAO);
-        produtos.save(produto);
-
-        Auditoria auditoria = new Auditoria(produto, versao, null, entrada, agora);
-        auditoria.setStatus(StatusAuditoria.FALHOU);
-        auditoria.setMotivoFalha("coleta: " + motivo);
-        auditoria.setConcluidaEm(agora);
-        auditorias.save(auditoria);
-
-        EventoProduto evento = eventos.save(
-                new EventoProduto(produto, tipo, null, agora, ResultadoEvento.PROCESSADO));
-        return new EventoResposta(evento.getId(), produto.getId(), ResultadoEvento.PROCESSADO, auditoria.getId(),
-                versao, StatusAuditoria.FALHOU, entrada);
-    }
-
-    private Produto buscarOuCriar(ProdutoDoEvento dados) {
-        return produtos.findById(dados.id()).orElseGet(() -> new Produto(dados.id()));
-    }
-
-    /**
-     * Copia os dados cadastrais do evento. A URL NÃO é guardada no banco (regra 8): só o hash dela, e a URL fica
-     * no snapshot, em data/real.
-     */
-    private static void aplicarDadosDoEvento(Produto produto, ProdutoDoEvento dados, String urlHash, int versao) {
-        produto.setNome(dados.nome());
-        produto.setCategoria(dados.categoria());
-        produto.setPreco(dados.preco());
-        produto.setOrigem(dados.origem());
-        produto.setUrlHash(urlHash);
-        produto.setVersaoAtual(versao);
-    }
-
-    /** A entrega da nova versão substitui a anterior. Sem conteúdo no evento, o produto fica sem entrega cadastrada. */
-    private void substituirConteudo(Produto produto, ConteudoDoEvento conteudo) {
-        conteudos.deleteByProdutoId(produto.getId());
-        if (conteudo == null || conteudo.itens() == null) {
-            return;
-        }
-        for (ItemDoEvento item : conteudo.itens()) {
-            conteudos.save(new ConteudoItem(produto, item.tipo(), item.titulo(), item.descricao(), item.duracaoMin()));
+    private static EventoResposta comUmaNovaTentativa(String produtoId, Supplier<EventoResposta> gravacao) {
+        try {
+            return gravacao.get();
+        } catch (DataIntegrityViolationException e) {
+            log.info("Produto {}: gravação concorrente, tentando de novo", produtoId);
+            return gravacao.get();
         }
     }
 }
