@@ -42,6 +42,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Passos 3 a 9 do pipeline (CONTRATOS.md §4) para UMA auditoria, em segundo plano:
@@ -104,8 +105,16 @@ public class ProcessadorAuditoria {
         this.relogio = relogio;
     }
 
+    private final Set<Long> emProcessamento = ConcurrentHashMap.newKeySet();
+
     /** Roda a auditoria. Só processa o que está EM_ANALISE; qualquer outro status é ignorado (já terminou). */
     public void processar(Long auditoriaId) {
+
+        if(!emProcessamento.add(auditoriaId)){
+            log.info("Auditoria {} já está em processamento; pedido ignorado", auditoriaId);
+            return;
+        }
+
         try {
             Boolean emAnalise = transacao.execute(s -> auditorias.findById(auditoriaId)
                     .map(a -> a.getStatus() == StatusAuditoria.EM_ANALISE).orElse(false));
@@ -128,7 +137,13 @@ public class ProcessadorAuditoria {
             // Erro inesperado: registra o tipo (a mensagem pode trazer dados da página) e não deixa o produto preso.
             log.error("Auditoria {}: erro inesperado", auditoriaId, e);
             falhar(auditoriaId, "erro interno: " + e.getClass().getSimpleName());
+        } finally {
+            emProcessamento.remove(auditoriaId);
         }
+    }
+
+    public boolean estaProcessando(Long auditoriaId) {
+        return emProcessamento.contains(auditoriaId);
     }
 
     private void concluir(Auditoria auditoria) {

@@ -32,6 +32,9 @@ public class ServicoReprocessamento {
     public int processar(String produtoId) {
         Auditoria a = auditorias.findFirstByProdutoIdOrderByVersaoDesc(produtoId)
                 .orElseThrow(() -> new NaoEncontradoException("produto sem auditoria"));
+        if(processador.estaProcessando(a.getId())){
+            throw new ConflitoException("a auditoria já está em processamento; aguarde terminar");
+        }
         if (a.getStatus() == StatusAuditoria.FALHOU && a.getHashPagina() != null) {
             a.setStatus(StatusAuditoria.EM_ANALISE);
             a.setMotivoFalha(null);

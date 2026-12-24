@@ -26,9 +26,16 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -163,5 +170,36 @@ class ProcessadorAuditoriaTest {
         assertThat(a.getStatus()).isEqualTo(StatusAuditoria.FALHOU);
         assertThat(a.getPontuacao()).isNull();
         assertThat(a.getMotivoFalha()).contains("nenhuma regra ativa");
+    }
+
+    @Test
+    void segundoPedidoDuranteOProcessamentoEBarradoEAIaEChamadaUmaVezSo() throws Exception {
+        CountDownLatch iaChamada = new CountDownLatch(1);
+        CountDownLatch liberarIa = new CountDownLatch(1);
+        when(iaPrincipal.gerarJson(any())).thenAnswer(inv -> {
+            iaChamada.countDown();
+            liberarIa.await(30, TimeUnit.SECONDS);
+            return EXTRACAO;
+        });
+        when(iaSecundaria.gerarJson(any())).thenReturn("{\"associacoes\":[{\"promessa\":0,\"item\":null}],\"custos\":[]}");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> primeiro = pool.submit(() -> processador.processar(auditoriaId));
+            assertThat(iaChamada.await(10, TimeUnit.SECONDS)).isTrue();
+
+            Future<?> segundo = pool.submit(() -> processador.processar(auditoriaId));
+            segundo.get(5, TimeUnit.SECONDS);
+            assertThat(processador.estaProcessando(auditoriaId)).isTrue();
+
+            liberarIa.countDown();
+            primeiro.get(30, TimeUnit.SECONDS);
+        } finally {
+            liberarIa.countDown();
+            pool.shutdownNow();
+        }
+
+        verify(iaPrincipal, times(1)).gerarJson(any());
+        assertThat(processador.estaProcessando(auditoriaId)).isFalse();
+        assertThat(auditorias.findById(auditoriaId).orElseThrow().getStatus()).isEqualTo(StatusAuditoria.CONCLUIDA);
     }
 }
