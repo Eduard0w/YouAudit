@@ -526,7 +526,7 @@
         : d.achados.length + (d.achados.length === 1 ? ' alerta' : ' alertas') + ' · ' + pendentes + ' a revisar'));
       if (d.conta.length) rt.appendChild(el('span', 'Conta: ' + d.conta.map(x => x.peso).join(' + ') + (d.conta.length > 1 ? ' (cada tipo conta uma vez; teto 100)' : ''), 'suave pequeno-texto'));
       rt.appendChild(el('span', d.afirmacoes.length + ' promessas lidas pela IA e conferidas pelo código · ' +
-        (d.afirmacoesDescartadas + d.descartesCruzamento) + ' recusadas por não terem trecho literal', 'suave pequeno-texto'));
+        (d.afirmacoesDescartadas + d.descartesCruzamento) + ' respostas da IA descartadas na conferência', 'suave pequeno-texto'));
     } else {
       rt.appendChild(el('span', NOMES_STATUS_AUDITORIA[a.status] || a.status, 'risco'));
       rt.appendChild(el('span', a.status === 'EM_ANALISE' ? 'A página está sendo lida. Esta tela se atualiza sozinha.' : 'A auditoria não terminou.', 'suave'));
