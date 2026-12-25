@@ -143,4 +143,33 @@ class EventoControllerTest {
         mvc.perform(post("/api/eventos/produto-enviado").contentType(MediaType.APPLICATION_JSON).content(itemSemTipo))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void textoMaiorQueAColunaDoBancoResponde400ENaoChamaOServico() throws Exception {
+        String[] corpos = {
+                CORPO_VALIDO.replace("sim-001", "x".repeat(256)),
+                CORPO_VALIDO.replace("Método Loja Lucrativa", "x".repeat(256)),
+                CORPO_VALIDO.replace("\"curso\"", "\"" + "x".repeat(256) + "\""),
+                CORPO_VALIDO.replace("Aula 12", "x".repeat(256)),
+                CORPO_VALIDO.replace("Requer assinatura de ferramenta X", "x".repeat(4001))};
+
+        for (String corpo : corpos) {
+            mvc.perform(post("/api/eventos/produto-enviado").contentType(MediaType.APPLICATION_JSON).content(corpo))
+                    .andExpect(status().isBadRequest());
+        }
+        verify(servico, never()).receber(any(EventoProdutoRequest.class));
+    }
+
+    @Test
+    void textoNoLimiteDaColunaResponde202() throws Exception {
+        when(servico.receber(any())).thenReturn(new EventoResposta(1L, "sim-001", ResultadoEvento.PROCESSADO, 10L, 1, StatusAuditoria.EM_ANALISE, EntradaAuditoria.EVENTO));
+        String corpo = CORPO_VALIDO.replace("sim-001", "x".repeat(255))
+                .replace("Método Loja Lucrativa", "x".repeat(255))
+                .replace("\"curso\"", "\"" + "x".repeat(255) + "\"")
+                .replace("Aula 12", "x".repeat(255))
+                .replace("Requer assinatura de ferramenta X", "x".repeat(4000));
+
+        mvc.perform(post("/api/eventos/produto-enviado").contentType(MediaType.APPLICATION_JSON).content(corpo))
+                .andExpect(status().isAccepted());
+    }
 }

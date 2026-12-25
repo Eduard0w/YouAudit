@@ -18,11 +18,14 @@ import java.util.stream.Collectors;
  * Nada aqui confia na IA: o esquema pedido ao Gemini ajuda, mas é conferido de novo.
  *
  * <p>Por afirmação, nesta ordem: é um objeto; {@code bloco_id} existe no grupo enviado; {@code tipo} é um dos 14;
- * {@code confianca} é número de 0 a 1; e o {@code trecho} existe literalmente NO TEXTO DAQUELE BLOCO
+ * {@code confianca} é número de 0 a 1; {@code valor} cabe na coluna do banco; e o {@code trecho} existe literalmente NO TEXTO DAQUELE BLOCO
  * ({@link ValidadorTrechoLiteral}). Afirmações repetidas (mesmo bloco, tipo e trecho) contam uma vez.
  */
 @Component
 public class AnalisadorRespostaExtracao {
+
+    /** Tamanho da coluna afirmacao.valor. Um texto maior seria recusado pelo banco e derrubaria a auditoria inteira. */
+    static final int TAMANHO_MAXIMO_VALOR = 255;
 
     private final ValidadorTrechoLiteral validador;
     private final ObjectMapper json = new ObjectMapper();
@@ -81,6 +84,10 @@ public class AnalisadorRespostaExtracao {
         JsonNode confianca = item.get("confianca");
         if (confianca == null || !confianca.isNumber() || confianca.doubleValue() < 0 || confianca.doubleValue() > 1) {
             return "confiança ausente ou fora de 0 a 1";
+        }
+        String valor = texto(item.get("valor"));
+        if (valor != null && valor.length() > TAMANHO_MAXIMO_VALOR) {
+            return "valor com mais de " + TAMANHO_MAXIMO_VALOR + " caracteres";
         }
         ResultadoValidacao literal = validador.validar(trecho, blocos.get(blocoId).texto());
         return literal.valido() ? null : literal.motivo();
