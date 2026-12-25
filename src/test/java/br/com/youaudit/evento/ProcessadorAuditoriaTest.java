@@ -26,6 +26,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -34,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -88,6 +90,7 @@ class ProcessadorAuditoriaTest {
         p.setOrigem(Origem.SIMULADO);
         p.setPreco(new BigDecimal("297.00"));
         p.setPaginaTexto(PAGINA);
+        p.setPaginaHash("a".repeat(64)); // o mesmo hash da auditoria criada abaixo
         p.setStatus(StatusProduto.EM_ANALISE);
         produtos.save(p);
         for (int m = 1; m <= 5; m++) {
@@ -201,5 +204,64 @@ class ProcessadorAuditoriaTest {
         verify(iaPrincipal, times(1)).gerarJson(any());
         assertThat(processador.estaProcessando(auditoriaId)).isFalse();
         assertThat(auditorias.findById(auditoriaId).orElseThrow().getStatus()).isEqualTo(StatusAuditoria.CONCLUIDA);
+    }
+
+    @Test
+    void reenvioAntesDeComecarParaAVersaoAntigaSemChamarAIa() {
+        reenviarPagina();
+
+        processador.processar(auditoriaId);
+
+        verify(iaPrincipal, never()).gerarJson(any());
+        conferirSubstituida();
+    }
+
+    @Test
+    void reenvioDuranteAExtracaoParaAVersaoAntigaAntesDasRegras() {
+        when(iaPrincipal.gerarJson(any())).thenAnswer(inv -> {
+            reenviarPagina();
+            return EXTRACAO;
+        });
+
+        processador.processar(auditoriaId);
+
+        verify(iaSecundaria, never()).gerarJson(any());
+        conferirSubstituida();
+    }
+
+    @Test
+    void reenvioDuranteAConclusaoNaoTemOTextoNovoSobrescritoPeloAntigo() {
+        when(iaPrincipal.gerarJson(any())).thenReturn(EXTRACAO);
+        when(iaSecundaria.gerarJson(any())).thenAnswer(inv -> {
+            reenviarPagina();
+            return "{\"associacoes\":[{\"promessa\":0,\"item\":null}],\"custos\":[]}";
+        });
+
+        processador.processar(auditoriaId);
+
+        assertThat(auditorias.findById(auditoriaId).orElseThrow().getStatus()).isEqualTo(StatusAuditoria.CONCLUIDA);
+        Produto p = produtos.findById("sim-001").orElseThrow();
+        assertThat(p.getPaginaHash()).isEqualTo("b".repeat(64));
+        assertThat(p.getPaginaTexto()).isEqualTo("Página corrigida");
+    }
+
+    /** Simula o que o reenvio grava no produto. Em outra thread, para ter transação própria, como na vida real. */
+    private void reenviarPagina() {
+        CompletableFuture.runAsync(() -> {
+            Produto p = produtos.findById("sim-001").orElseThrow();
+            p.setPaginaTexto("Página corrigida");
+            p.setPaginaHash("b".repeat(64));
+            produtos.save(p);
+        }).orTimeout(10, TimeUnit.SECONDS).join();
+    }
+
+    private void conferirSubstituida() {
+        Auditoria a = auditorias.findById(auditoriaId).orElseThrow();
+        assertThat(a.getStatus()).isEqualTo(StatusAuditoria.FALHOU);
+        assertThat(a.getMotivoFalha()).contains("substituída por uma versão mais nova");
+        assertThat(a.getPontuacao()).isNull();
+        assertThat(achados.findByAuditoriaId(auditoriaId)).isEmpty();
+        // O produto agora é da versão nova, que continua em análise.
+        assertThat(produtos.findById("sim-001").orElseThrow().getStatus()).isEqualTo(StatusProduto.EM_ANALISE);
     }
 }

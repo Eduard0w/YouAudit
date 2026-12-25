@@ -41,6 +41,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -124,11 +125,14 @@ public class ProcessadorAuditoria {
             // Transação 1: extração.
             transacao.executeWithoutResult(s -> {
                 Auditoria a = auditorias.findById(auditoriaId).orElseThrow();
+                conferirSeNaoFoiSubstituida(a);
                 extracao.extrair(a, a.getProduto().getPaginaTexto());
             });
             // Transação 2: regras, cruzamento, pontuação, redação e relatório.
             transacao.executeWithoutResult(s -> concluir(auditorias.findById(auditoriaId).orElseThrow()));
             log.info("Auditoria {} concluída", auditoriaId);
+        } catch (AuditoriaSubstituidaException e) {
+            marcarSubstituida(auditoriaId, e.getMessage());
         } catch (FalhaIaException e) {
             falhar(auditoriaId, "IA: " + e.getMessage());
         } catch (TabelaRegraVaziaException e) {
@@ -146,7 +150,18 @@ public class ProcessadorAuditoria {
         return emProcessamento.contains(auditoriaId);
     }
 
+    /**
+     * O produto só guarda o texto MAIS RECENTE. Se o hash mudou desde que a auditoria foi criada, chegou um reenvio:
+     * continuar seria auditar esta versão com o texto da outra. A versão nova tem a sua própria auditoria.
+     */
+    private static void conferirSeNaoFoiSubstituida(Auditoria auditoria) {
+        if (!Objects.equals(auditoria.getHashPagina(), auditoria.getProduto().getPaginaHash())) {
+            throw new AuditoriaSubstituidaException();
+        }
+    }
+
     private void concluir(Auditoria auditoria) {
+        conferirSeNaoFoiSubstituida(auditoria); // de novo: o reenvio pode ter chegado durante a extração
         Produto produto = auditoria.getProduto();
         String texto = produto.getPaginaTexto();
         List<ConteudoItem> entrega = conteudos.findByProdutoId(produto.getId());
@@ -208,6 +223,16 @@ public class ProcessadorAuditoria {
             a.setMotivoFalha(motivo.length() <= 2000 ? motivo : motivo.substring(0, 2000));
             a.setConcluidaEm(Instant.now(relogio));
             a.getProduto().setStatus(StatusProduto.AGUARDANDO_DECISAO);
+        }));
+    }
+
+    /** Como o falhar(), mas sem mexer no status do produto: ele agora pertence à versão mais nova. */
+    private void marcarSubstituida(Long auditoriaId, String motivo) {
+        log.info("Auditoria {} parou: {}", auditoriaId, motivo);
+        transacao.executeWithoutResult(s -> auditorias.findById(auditoriaId).ifPresent(a -> {
+            a.setStatus(StatusAuditoria.FALHOU);
+            a.setMotivoFalha(motivo);
+            a.setConcluidaEm(Instant.now(relogio));
         }));
     }
 
