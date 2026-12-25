@@ -6,14 +6,19 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Lob;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.math.BigDecimal;
 
 /**
  * Produto enviado para aprovação. O id vem de quem envia o evento (ex.: "sim-001"), por isso é texto e não é gerado.
  * {@code paginaTexto} guarda o texto JÁ LIMPO: é o mesmo texto usado no hash e na conferência de trecho literal.
+ *
+ * <p>{@code @DynamicUpdate}: o UPDATE grava só as colunas que mudaram. Sem isto, uma auditoria antiga que só muda o
+ * status regravaria também o texto e o hash antigos por cima de um reenvio que chegou enquanto ela rodava.
  */
 @Entity
+@DynamicUpdate
 public class Produto {
 
     @Id
