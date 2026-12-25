@@ -104,6 +104,23 @@ class AnalisadorRespostaExtracaoTest {
         assertThat(a.aceitas().get(0).valor()).isEqualTo("40");
     }
 
+    @Test
+    void valorMaiorQueAColunaDescartaSoAquelaAfirmacao() {
+        AnaliseResposta a = analisar(
+                item(3, "GARANTIA", "Garantia de 7 dias", "\"" + "x".repeat(256) + "\"", "0.9"),
+                item(2, "QUANTIDADE_CONTEUDO", "40 aulas", "\"40\"", "0.9"));
+
+        assertThat(a.problemas()).extracting(AnaliseResposta.Problema::motivo)
+                .containsExactly("valor com mais de 255 caracteres");
+        assertThat(a.aceitas()).extracting(AnaliseResposta.Candidata::trecho).containsExactly("40 aulas");
+    }
+
+    @Test
+    void valorNoLimiteDaColunaEhAceito() {
+        assertThat(analisar(item(3, "GARANTIA", "Garantia de 7 dias", "\"" + "x".repeat(255) + "\"", "0.9"))
+                .totalmenteValida()).isTrue();
+    }
+
     private AnaliseResposta analisar(String... itens) {
         return analisador.analisar("{\"afirmacoes\": [" + String.join(",", itens) + "]}", GRUPO);
     }

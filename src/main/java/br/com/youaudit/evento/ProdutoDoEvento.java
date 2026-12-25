@@ -8,6 +8,7 @@ import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 
@@ -17,12 +18,13 @@ import java.math.BigDecimal;
  * {@code id} e {@code nome} são obrigatórios com entrada EVENTO (conferido em {@link EventoProdutoRequest}).
  * {@code preco} é obrigatório só sem URL: página real não tem preço cadastrado.
  * {@code conteudo} é opcional: sem ele, o cruzamento com a entrega é pulado.
+ * Os {@code @Size} repetem o tamanho das colunas do banco: texto maior recebe 400 aqui, antes da gravação.
  * {@code @JsonProperty} liga o nome do JSON (snake_case) ao nome Java (camelCase).
  */
 public record ProdutoDoEvento(
-        String id,
-        String nome,
-        String categoria,
+        @Size(max = 255) String id,
+        @Size(max = 255) String nome,
+        @Size(max = 255) String categoria,
         @PositiveOrZero BigDecimal preco,
         @NotNull Origem origem,
         @Pattern(regexp = "^https?://\\S+$", message = "deve começar com http:// ou https://") String url,
